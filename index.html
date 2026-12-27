@@ -30,6 +30,8 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="export.js"></script>
 <script>
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
@@ -185,6 +187,7 @@ async function playScreen(playId) {
     } }, "Сбросить отметки")] : []),
     el("datalist", { id: "props" }, ...props.map(p => new Option(p.name))),
     ...blocks,
+    el("button", { type: "button", onclick: () => exportOdt(play.title, scenes, rows) }, "Скачать список (ODT)"),
     form([sceneName], "Добавить сцену", () => get(db.from("scenes").insert({
       play_id: playId, title: sceneName.value.trim(),
       position: Math.max(0, ...scenes.map(s => s.position)) + 1
