@@ -14,6 +14,7 @@
   summary{cursor:pointer;padding:4px 0;font-weight:600}
   .prop{border-top:1px solid #ddd;padding:8px 0}
   .prop button{width:auto;padding:4px 10px;background:none;color:#5b1a3a;border:1px solid}
+  .prop input{width:22px;height:22px;margin:0 8px 0 0;vertical-align:middle}
   .warn{color:#8a5300;font-weight:600}
 </style>
 </head>
@@ -32,7 +33,7 @@
 <script>
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
-let logged = false, openScene = null, version = 0;
+let logged = false, openScene = null, version = 0, checking = false;
 
 const say = text => $("message").textContent = text;
 
@@ -100,7 +101,7 @@ async function playScreen(playId) {
   const play = await get(db.from("plays").select("title").eq("id", playId).single());
   const scenes = await get(db.from("scenes").select("id,title,position").eq("play_id", playId).order("position"));
   const rows = scenes.length ? await get(db.from("scene_props")
-    .select("scene_id, prop_id, note, props(name), brings:people!brings_on_id(name), takes:people!takes_off_id(name)")
+    .select("scene_id, prop_id, checked, note, props(name), brings:people!brings_on_id(name), takes:people!takes_off_id(name)")
     .in("scene_id", scenes.map(s => s.id))) : [];
   const people = await get(db.from("people").select("id,name").order("name"));
   const props = await get(db.from("props").select("id,name").order("name"));
@@ -114,6 +115,17 @@ async function playScreen(playId) {
     const cards = own.map(row => {
       const card = el("div", { className: "prop" },
         el("b", {}, row.props.name), `: ${row.brings?.name ?? "?"} → ${row.takes?.name ?? "?"} `);
+      if (checking) {
+        const box = el("input", { type: "checkbox", checked: row.checked, ariaLabel: "Готово: " + row.props.name });
+        box.onchange = async () => {
+          box.disabled = true;
+          try {
+            await get(db.from("scene_props").update({ checked: box.checked })
+              .eq("scene_id", scene.id).eq("prop_id", row.prop_id));
+          } finally { await render(); }
+        };
+        card.prepend(box);
+      }
       if (row.note) card.append(el("div", {}, row.note));
       // Ближайшая предыдущая сцена с этим предметом
       let prev;
@@ -148,7 +160,7 @@ async function playScreen(playId) {
       () => get(db.from("scenes").update({ title: title.value.trim() }).eq("id", scene.id)));
 
     const block = el("details", { name: "scenes", open: scene.id === openScene },
-      el("summary", {}, `${i + 1}. ${scene.title} (предметов: ${own.length})`),
+      el("summary", {}, `${i + 1}. ${scene.title} (${checking ? "готово: " + own.filter(r => r.checked).length + " из " + own.length : "предметов: " + own.length})`),
       ...cards,
       el("details", {}, el("summary", {}, "+ Предмет"), addProp),
       el("details", {}, el("summary", {}, "Переименовать"), rename));
@@ -164,6 +176,13 @@ async function playScreen(playId) {
   return [
     el("a", { href: "#plays" }, "‹ Спектакли"),
     el("h1", {}, play.title),
+    el("button", { type: "button", onclick: () => { checking = !checking; render(); } },
+      checking ? "Выключить чек-лист" : "Режим чек-лист"),
+    ...(checking && scenes.length ? [el("button", { type: "button", onclick: async () => {
+      if (!confirm("Сбросить все отметки этого спектакля? Это увидят все.")) return;
+      await get(db.from("scene_props").update({ checked: false }).in("scene_id", scenes.map(s => s.id)));
+      await render();
+    } }, "Сбросить отметки")] : []),
     el("datalist", { id: "props" }, ...props.map(p => new Option(p.name))),
     ...blocks,
     form([sceneName], "Добавить сцену", () => get(db.from("scenes").insert({
@@ -194,6 +213,8 @@ $("login").onsubmit = async e => {
   if (error) say("Не удалось войти: " + error.message);
   else { say(""); start(); }
 };
+// Вернулись в приложение во время проверки: подгружаем чужие отметки
+document.onvisibilitychange = () => { if (!document.hidden && checking) render(); };
 window.onhashchange = () => { say(""); render(); };
 db.auth.getSession().then(({ data }) => data.session && start());
 </script>
