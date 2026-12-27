@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Реквизит по сценам</title>
+<style>
+  body{margin:0 auto;max-width:560px;padding:20px;background:#f3f4f8;color:#1d1a2b;font:17px/1.45 system-ui,sans-serif}
+  h1{font:700 26px Georgia,serif;color:#5b1a3a;border-bottom:4px solid #5b1a3a;padding-bottom:8px}
+  input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin-bottom:8px;border:1px solid #9a96ad;border-radius:6px;background:#fff;color:inherit}
+  button{background:#5b1a3a;color:#fff;border:0}
+  a{color:#5b1a3a}
+  .row,#view>details{display:block;background:#fff;border-left:5px solid #5b1a3a;padding:12px;margin-bottom:8px}
+  summary{cursor:pointer;padding:4px 0;font-weight:600}
+  .prop{border-top:1px solid #ddd;padding:8px 0}
+  .prop button{width:auto;padding:4px 10px;background:none;color:#5b1a3a;border:1px solid}
+  .warn{color:#8a5300;font-weight:600}
+</style>
+</head>
+<body>
+<form id="login">
+  <h1>Реквизит по сценам</h1>
+  <input id="email" type="email" placeholder="Эл. почта" required>
+  <input id="password" type="password" placeholder="Пароль" required>
+  <button>Войти</button>
+</form>
+<main id="view"></main>
+<p id="message" role="status"></p>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+let logged = false, openScene = null, version = 0;
+
+const say = text => $("message").textContent = text;
+
+async function get(query) {
+  const { data, error } = await query;
+  if (error) {
+    say(error.code === "23505" ? "Такая запись уже есть." : "Ошибка: " + error.message);
+    throw error;
+  }
+  return data;
+}
+
+// Создаёт элемент: el("тег", {свойства}, дочерние элементы или текст)
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+// Форма: после отправки выполняет действие и перерисовывает экран
+function form(fields, label, action) {
+  const button = el("button", {}, label);
+  const node = el("form", {}, ...fields, button);
+  node.onsubmit = async e => {
+    e.preventDefault();
+    button.disabled = true;
+    say("");
+    try { await action(); await render(); }
+    finally { button.disabled = false; }
+  };
+  return node;
+}
+
+const input = (placeholder, value = "") =>
+  el("input", { placeholder, ariaLabel: placeholder, value, required: true, pattern: ".*\\S.*" });
+
+async function playsScreen() {
+  const plays = await get(db.from("plays").select("id,title").order("title"));
+  const name = input("Название спектакля");
+  return [
+    el("h1", {}, "Спектакли"),
+    ...plays.map(p => el("a", { className: "row", href: "#play/" + p.id }, p.title)),
+    form([name], "Добавить спектакль", () => get(db.from("plays").insert({ title: name.value.trim() }))),
+    el("a", { href: "#actors" }, "Актёры")
+  ];
+}
+
+async function actorsScreen() {
+  const people = await get(db.from("people").select("id,name").order("name"));
+  const name = input("Имя актёра");
+  return [
+    el("a", { href: "#plays" }, "‹ Спектакли"),
+    el("h1", {}, "Актёры"),
+    ...people.map(p => el("div", { className: "row" }, p.name)),
+    form([name], "Добавить актёра", async () => {
+      const value = name.value.trim();
+      if (people.some(p => p.name.toLowerCase() === value.toLowerCase()))
+        return say("Такое имя уже есть. Добавьте первую букву фамилии.");
+      await get(db.from("people").insert({ name: value }));
+    })
+  ];
+}
+
+async function playScreen(playId) {
+  const play = await get(db.from("plays").select("title").eq("id", playId).single());
+  const scenes = await get(db.from("scenes").select("id,title,position").eq("play_id", playId).order("position"));
+  const rows = scenes.length ? await get(db.from("scene_props")
+    .select("scene_id, prop_id, note, props(name), brings:people!brings_on_id(name), takes:people!takes_off_id(name)")
+    .in("scene_id", scenes.map(s => s.id))) : [];
+  const people = await get(db.from("people").select("id,name").order("name"));
+  const props = await get(db.from("props").select("id,name").order("name"));
+
+  const peopleSelect = label => el("select", { ariaLabel: label },
+    new Option(label + ": не указано", ""),
+    ...people.map(p => new Option(label + ": " + p.name, p.id)));
+
+  const blocks = scenes.map((scene, i) => {
+    const own = rows.filter(r => r.scene_id === scene.id);
+    const cards = own.map(row => {
+      const card = el("div", { className: "prop" },
+        el("b", {}, row.props.name), `: ${row.brings?.name ?? "?"} → ${row.takes?.name ?? "?"} `);
+      if (row.note) card.append(el("div", {}, row.note));
+      // Ближайшая предыдущая сцена с этим предметом
+      let prev;
+      for (let j = i - 1; j >= 0 && !prev; j--)
+        prev = rows.find(r => r.scene_id === scenes[j].id && r.prop_id === row.prop_id);
+      if (prev?.takes && row.brings && prev.takes.name !== row.brings.name)
+        card.append(el("div", { className: "warn" }, `За кулисами: ${prev.takes.name} передаёт ${row.brings.name}`));
+      card.append(el("button", { type: "button", onclick: async () => {
+        if (!confirm(`Убрать «${row.props.name}» из этой сцены?`)) return;
+        await get(db.from("scene_props").delete().eq("scene_id", scene.id).eq("prop_id", row.prop_id));
+        await render();
+      } }, "Убрать"));
+      return card;
+    });
+
+    const propName = input("Предмет");
+    propName.setAttribute("list", "props");
+    const brings = peopleSelect("Выносит"), takes = peopleSelect("Уносит");
+    const note = el("input", { placeholder: "Заметка (необязательно)", ariaLabel: "Заметка" });
+    const addProp = form([propName, brings, takes, note], "Сохранить предмет", async () => {
+      const value = propName.value.trim();
+      const prop = props.find(p => p.name.toLowerCase() === value.toLowerCase())
+        ?? await get(db.from("props").insert({ name: value }).select("id").single());
+      await get(db.from("scene_props").insert({
+        scene_id: scene.id, prop_id: prop.id,
+        brings_on_id: brings.value || null, takes_off_id: takes.value || null,
+        note: note.value.trim() || null
+      }));
+    });
+    const title = input("Новое название сцены", scene.title);
+    const rename = form([title], "Сохранить название",
+      () => get(db.from("scenes").update({ title: title.value.trim() }).eq("id", scene.id)));
+
+    const block = el("details", { name: "scenes", open: scene.id === openScene },
+      el("summary", {}, `${i + 1}. ${scene.title} (предметов: ${own.length})`),
+      ...cards,
+      el("details", {}, el("summary", {}, "+ Предмет"), addProp),
+      el("details", {}, el("summary", {}, "Переименовать"), rename));
+    // Запоминаем открытую сцену, чтобы она не закрылась после сохранения
+    block.ontoggle = () => {
+      if (block.open) openScene = scene.id;
+      else if (openScene === scene.id) openScene = null;
+    };
+    return block;
+  });
+
+  const sceneName = input("Название новой сцены");
+  return [
+    el("a", { href: "#plays" }, "‹ Спектакли"),
+    el("h1", {}, play.title),
+    el("datalist", { id: "props" }, ...props.map(p => new Option(p.name))),
+    ...blocks,
+    form([sceneName], "Добавить сцену", () => get(db.from("scenes").insert({
+      play_id: playId, title: sceneName.value.trim(),
+      position: Math.max(0, ...scenes.map(s => s.position)) + 1
+    })))
+  ];
+}
+
+// Выбирает экран по адресу после #
+async function render() {
+  if (!logged) return;
+  const current = ++version;
+  const [screen, id] = location.hash.slice(1).split("/");
+  const nodes = await (screen === "play" ? playScreen(id) : screen === "actors" ? actorsScreen() : playsScreen());
+  if (current === version) $("view").replaceChildren(...nodes); // пропускаем устаревший ответ
+}
+
+function start() {
+  logged = true;
+  $("login").hidden = true;
+  render();
+}
+
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  const { error } = await db.auth.signInWithPassword({ email: $("email").value, password: $("password").value });
+  if (error) say("Не удалось войти: " + error.message);
+  else { say(""); start(); }
+};
+window.onhashchange = () => { say(""); render(); };
+db.auth.getSession().then(({ data }) => data.session && start());
+</script>
+</body>
+</html>
